@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d1117">
+<title>Fahrtanzeige</title>
+<style>
+:root{--bg:#0d1117;--fg:#ffb000;--dim:#8a93a0;--line:#222a35;--btn:#1a212b;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif;display:flex;flex-direction:column;
+ padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom)}
+main{flex:1;display:flex;flex-direction:column;justify-content:space-evenly}
+.row{border-bottom:1px solid var(--line);padding:8px 0}
+.row:last-child{border:0}
+.lbl{color:var(--dim);font-size:1rem}
+.val{font-variant-numeric:tabular-nums;font-weight:700;font-size:min(22vw,5.5rem);line-height:1.05}
+.val small{font-size:.35em;color:var(--dim);font-weight:500;margin-left:.2em}
+footer{padding:10px 0}
+#status{color:var(--dim);font-size:.9rem;min-height:1.3em;margin-bottom:8px}
+.ctl{display:flex;gap:8px;flex-wrap:wrap}
+button,input{font:inherit;border-radius:10px;border:1px solid var(--line);background:var(--btn);color:var(--fg);padding:12px 14px}
+button.main{background:var(--fg);color:#111;border-color:var(--fg);font-weight:700;flex:1}
+input{flex:1;min-width:0}
+:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
+</style>
+</head>
+<body>
+<main>
+  <div class="row"><div class="lbl">Höhe</div><div class="val"><span id="alt">–</span><small>m</small></div></div>
+  <div class="row"><div class="lbl">Gefahren</div><div class="val"><span id="drv">0,0</span><small>km</small></div></div>
+  <div class="row"><div class="lbl">Noch (Luftlinie)</div><div class="val"><span id="rem">–</span><small>km</small></div></div>
+</main>
+<footer>
+  <div id="status">Bereit. Tippe auf Start und erlaube den Standort.</div>
+  <div class="ctl" style="margin-bottom:8px">
+    <input id="dest" placeholder="Ziel: Breite, Länge (z. B. 52.52, 13.405)" inputmode="decimal" aria-label="Ziel als Breite und Länge">
+    <button id="setdest">Ziel setzen</button>
+  </div>
+  <div class="ctl">
+    <button class="main" id="start">Start</button>
+    <button id="reset">Trip zurücksetzen</button>
+  </div>
+</footer>
+<script>
+(function(){
+  var $=function(i){return document.getElementById(i)};
+  var fmt=function(n,d){return n.toLocaleString("de-DE",{minimumFractionDigits:d,maximumFractionDigits:d})};
+  var driven=0,last=null,dest=null,watch=null,lock=null;
+
+  function km(a,b){ // Haversine, Ergebnis in Metern
+    var R=6371000,r=Math.PI/180,
+        dLat=(b.lat-a.lat)*r,dLon=(b.lon-a.lon)*r,
+        x=Math.sin(dLat/2)*Math.sin(dLat/2)+Math.cos(a.lat*r)*Math.cos(b.lat*r)*Math.sin(dLon/2)*Math.sin(dLon/2);
+    return 2*R*Math.asin(Math.sqrt(x));
+  }
+  function status(t){$("status").textContent=t}
+
+  try{
+    var saved=localStorage.getItem("dest");
+    if(saved){$("dest").value=saved;parseDest(saved)}
+  }catch(e){}
+
+  function parseDest(s){
+    var p=s.replace(/;/g,",").split(",").map(function(x){return parseFloat(x.trim().replace(",","."))});
+    if(p.length===2&&isFinite(p[0])&&isFinite(p[1])&&Math.abs(p[0])<=90&&Math.abs(p[1])<=180){
+      dest={lat:p[0],lon:p[1]};return true}
+    dest=null;return false;
+  }
+  $("setdest").onclick=function(){
+    var v=$("dest").value;
+    if(parseDest(v)){status("Ziel gesetzt.");try{localStorage.setItem("dest",v)}catch(e){}}
+    else status("Ziel nicht erkannt. Bitte so eingeben: 52.52, 13.405")
+  };
+  $("reset").onclick=function(){driven=0;last=null;$("drv").textContent="0,0";status("Trip zurückgesetzt.")};
+
+  function onPos(p){
+    var c=p.coords;
+    if(c.altitude!=null)$("alt").textContent=fmt(c.altitude,0);
+    var cur={lat:c.latitude,lon:c.longitude};
+    if(c.accuracy<=30){ // sehr ungenaue Fixes ignorieren
+      if(last){var d=km(last,cur);if(d>Math.max(5,c.accuracy/2)){driven+=d;last=cur}}
+      else last=cur;
+    }
+    $("drv").textContent=fmt(driven/1000,1);
+    if(dest)$("rem").textContent=fmt(km(cur,dest)/1000,1);
+    status("Genauigkeit ±"+Math.round(c.accuracy)+" m"+(c.altitude==null?" · keine Höhe verfügbar":""));
+  }
+  function onErr(e){
+    status(e.code===1?"Standort verweigert. Erlaube ihn in den Browser-Einstellungen."
+         :e.code===2?"Kein Standort verfügbar. Gehe ins Freie."
+         :"Standort-Zeitüberschreitung.");
+  }
+  async function wake(){
+    try{if("wakeLock" in navigator)lock=await navigator.wakeLock.request("screen")}catch(e){}
+  }
+  document.addEventListener("visibilitychange",function(){if(!document.hidden&&watch!==null)wake()});
+
+  $("start").onclick=function(){
+    if(!navigator.geolocation){status("Dieser Browser unterstützt keine Standortabfrage.");return}
+    if(watch!==null){navigator.geolocation.clearWatch(watch);watch=null;$("start").textContent="Start";status("Angehalten.");return}
+    status("Suche Standort …");
+    watch=navigator.geolocation.watchPosition(onPos,onErr,{enableHighAccuracy:true,maximumAge:1000,timeout:20000});
+    $("start").textContent="Stopp";
+    wake();
+  };
+})();
+</script>
+</body>
+</html>
