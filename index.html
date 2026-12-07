@@ -19,6 +19,9 @@ main{flex:1;display:flex;flex-direction:column;justify-content:space-evenly}
 .val small{font-size:.35em;color:var(--dim);font-weight:500;margin-left:.2em}
 footer{padding:10px 0}
 #status{color:var(--dim);font-size:.9rem;min-height:1.3em;margin-bottom:8px}
+#results{display:flex;flex-direction:column;gap:6px;max-height:34vh;overflow-y:auto;margin-bottom:8px}
+#results button{text-align:left;font-size:.95rem}
+#destname{color:var(--dim);font-size:.9rem;margin-bottom:6px}
 .ctl{display:flex;gap:8px;flex-wrap:wrap}
 button,input{font:inherit;border-radius:10px;border:1px solid var(--line);background:var(--btn);color:var(--fg);padding:12px 14px}
 button.main{background:var(--fg);color:#111;border-color:var(--fg);font-weight:700;flex:1}
@@ -34,9 +37,11 @@ input{flex:1;min-width:0}
 </main>
 <footer>
   <div id="status">Bereit. Tippe auf Start und erlaube den Standort.</div>
+  <div id="destname">Kein Ziel gesetzt.</div>
+  <div id="results" aria-live="polite"></div>
   <div class="ctl" style="margin-bottom:8px">
-    <input id="dest" placeholder="Ziel: Breite, Länge (z. B. 52.52, 13.405)" inputmode="decimal" aria-label="Ziel als Breite und Länge">
-    <button id="setdest">Ziel setzen</button>
+    <input id="dest" placeholder="Ziel suchen (Ort oder Adresse)" enterkeyhint="search" aria-label="Ziel suchen">
+    <button id="setdest">Suchen</button>
   </div>
   <div class="ctl">
     <button class="main" id="start">Start</button>
@@ -57,22 +62,34 @@ input{flex:1;min-width:0}
   }
   function status(t){$("status").textContent=t}
 
-  try{
-    var saved=localStorage.getItem("dest");
-    if(saved){$("dest").value=saved;parseDest(saved)}
-  }catch(e){}
-
-  function parseDest(s){
-    var p=s.replace(/;/g,",").split(",").map(function(x){return parseFloat(x.trim().replace(",","."))});
-    if(p.length===2&&isFinite(p[0])&&isFinite(p[1])&&Math.abs(p[0])<=90&&Math.abs(p[1])<=180){
-      dest={lat:p[0],lon:p[1]};return true}
-    dest=null;return false;
+  var results=$("results");
+  function setDest(d){
+    dest=d;$("destname").textContent="Ziel: "+d.name;results.innerHTML="";
+    try{localStorage.setItem("dest",JSON.stringify(d))}catch(e){}
+    status("Ziel gesetzt.");
   }
-  $("setdest").onclick=function(){
-    var v=$("dest").value;
-    if(parseDest(v)){status("Ziel gesetzt.");try{localStorage.setItem("dest",v)}catch(e){}}
-    else status("Ziel nicht erkannt. Bitte so eingeben: 52.52, 13.405")
-  };
+  try{
+    var sv=localStorage.getItem("dest");
+    if(sv){var d0=JSON.parse(sv);if(d0&&isFinite(d0.lat)&&isFinite(d0.lon)){dest=d0;$("destname").textContent="Ziel: "+d0.name}}
+  }catch(e){}
+  async function search(){
+    var q=$("dest").value.trim();if(!q)return;
+    results.innerHTML="";status("Suche …");
+    try{
+      var r=await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&accept-language=de&q="+encodeURIComponent(q));
+      if(!r.ok)throw new Error(r.status);
+      var data=await r.json();
+      if(!data.length){status("Nichts gefunden. Probiere Straße und Ort, z. B. Marktplatz 1, Halle.");return}
+      status("Ziel auswählen:");
+      data.forEach(function(it){
+        var b=document.createElement("button");b.textContent=it.display_name;
+        b.onclick=function(){setDest({lat:parseFloat(it.lat),lon:parseFloat(it.lon),name:it.display_name})};
+        results.appendChild(b);
+      });
+    }catch(e){status("Suche fehlgeschlagen. Bitte Internetverbindung prüfen.")}
+  }
+  $("setdest").onclick=search;
+  $("dest").addEventListener("keydown",function(e){if(e.key==="Enter")search()});
   $("reset").onclick=function(){driven=0;last=null;$("drv").textContent="0,0";status("Trip zurückgesetzt.")};
 
   function onPos(p){
