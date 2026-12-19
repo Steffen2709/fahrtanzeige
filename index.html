@@ -15,7 +15,7 @@ main{flex:1;display:flex;flex-direction:column;justify-content:space-evenly}
 .row{border-bottom:1px solid var(--line);padding:8px 0}
 .row:last-child{border:0}
 .lbl{color:var(--dim);font-size:1rem}
-.val{font-variant-numeric:tabular-nums;font-weight:700;font-size:min(16vw,4.2rem);line-height:1.05}
+.val{font-variant-numeric:tabular-nums;font-weight:700;font-size:min(14vw,3.6rem);line-height:1.05}
 .val small{font-size:.35em;color:var(--dim);font-weight:500;margin-left:.2em}
 footer{padding:10px 0}
 details{color:var(--dim);margin-bottom:8px}
@@ -39,7 +39,8 @@ input{flex:1;min-width:0}
   <div class="row"><div class="lbl">Geschwindigkeit</div><div class="val"><span id="spd">–</span><small>km/h</small></div></div>
   <div class="row"><div class="lbl">Höhe</div><div class="val"><span id="alt">–</span><small>m</small></div></div>
   <div class="row"><div class="lbl">Gefahren</div><div class="val"><span id="drv">0,0</span><small>km</small></div></div>
-  <div class="row"><div class="lbl">Noch (Luftlinie)</div><div class="val"><span id="rem">–</span><small>km</small></div></div>
+  <div class="row"><div class="lbl" id="remlbl">Noch</div><div class="val"><span id="rem">–</span><small>km</small></div></div>
+  <div class="row"><div class="lbl">Restzeit · Ankunft</div><div class="val"><span id="remt">–</span><small>h</small><small id="eta"></small></div></div>
 </main>
 <footer>
   <div id="status">Bereit. Tippe auf Start und erlaube den Standort.</div>
@@ -75,7 +76,7 @@ input{flex:1;min-width:0}
 
   var results=$("results");
   function setDest(d){
-    dest=d;$("destname").textContent="Ziel: "+d.name;results.innerHTML="";
+    dest=d;routeD=null;routeAt=0;$("destname").textContent="Ziel: "+d.name;results.innerHTML="";
     try{localStorage.setItem("dest",JSON.stringify(d))}catch(e){}
     status("Ziel gesetzt.");
   }
@@ -148,6 +149,20 @@ input{flex:1;min-width:0}
     track=[];lastSave=0;saveTrack();npts();status("Route gelöscht.");
   };
 
+  var routeD=null,routeT=null,routeAt=0,routeFrom=null,routeBusy=false;
+  function hm(sec){var m=Math.round(sec/60);return Math.floor(m/60)+":"+("0"+(m%60)).slice(-2)}
+  async function roadDist(cur){
+    routeBusy=true;routeAt=Date.now();
+    try{
+      var u="https://router.project-osrm.org/route/v1/driving/"+cur.lon+","+cur.lat+";"+dest.lon+","+dest.lat+"?overview=false";
+      var r=await fetch(u);if(!r.ok)throw new Error(r.status);
+      var j=await r.json();
+      if(j.code==="Ok"&&j.routes&&j.routes[0]){routeD=j.routes[0].distance;routeT=j.routes[0].duration;routeFrom=cur}
+      else routeD=null;
+    }catch(e){routeD=null}
+    routeBusy=false;
+  }
+
   function onPos(p){
     var c=p.coords;
     if(c.altitude!=null)$("alt").textContent=fmt(c.altitude,0);
@@ -173,7 +188,20 @@ input{flex:1;min-width:0}
     }
     $("drv").textContent=fmt(driven/1000,1);
     if(movT>0)$("av").textContent=fmt(driven/movT*3.6,0)+" km/h";
-    if(dest)$("rem").textContent=fmt(km(cur,dest)/1000,1);
+    if(dest){
+      if(!routeBusy&&Date.now()-routeAt>30000)roadDist(cur);
+      if(routeD!=null){
+        $("rem").textContent=fmt(Math.max(0,routeD-km(routeFrom,cur))/1000,1);
+        $("remlbl").textContent="Noch (Straße)";
+        var left=Math.max(0,routeD-km(routeFrom,cur)),sec=routeD>0?routeT*left/routeD:0;
+        $("remt").textContent=hm(sec);
+        $("eta").textContent=" · "+new Date(Date.now()+sec*1000).toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
+      }else{
+        $("rem").textContent=fmt(km(cur,dest)/1000,1);
+        $("remlbl").textContent="Noch (Luftlinie)";
+        $("remt").textContent="–";$("eta").textContent="";
+      }
+    }
     status("Genauigkeit ±"+Math.round(c.accuracy)+" m"+(c.altitude==null?" · keine Höhe verfügbar":""));
   }
   function onErr(e){
